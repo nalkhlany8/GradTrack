@@ -1,0 +1,35 @@
+GradTrack AI - الحزمة المصححة
+==============================
+
+ما تم إصلاحه في هذه الحزمة:
+1) اسم ملف السيرفر: أصبح app.py بالاسم الصحيح (كان app (1).py / app-2.py في الريبو،
+   ولهذا كان Render يفشل: Port scan timeout لأنه يشغّل python app.py ولا يجده).
+2) داخل app.py: STATIC_DIR = BASE_DIR (ملفا index.html و style.css في الجذر وليس في مجلد static)
+   وإضافة توجيه المسار "/" إلى "/index.html" في دالة do_GET.
+3) داخل index.html: تغيير رابط التنسيق من /css/style.css إلى /style.css (الملف موجود في الجذر).
+4) إضافة requirements.txt (المشروع يستخدم مكتبة بايثون القياسية فقط، بدون مكتبات خارجية)
+   لأن أمر البناء في Render هو: pip install -r requirements.txt
+
+خطوات الرفع إلى GitHub:
+- فُك ضغط ملف ZIP، ثم ارفع *محتويات* مجلد GradTrack-AI إلى جذر الريبو (لا ترفع المجلد نفسه كمجلد فرعي).
+- احذف أي ملف قديم باسم app (1).py أو app-2.py إن وُجد حتى لا يحدث لخبطة.
+- تأكد أن الملفات في الجذر: app.py, index.html, style.css, database.py, ai_engine.py, requirements.txt ... + مجلد js/ بملفاته الأربعة
+
+إعدادات Render (اتركها كما هي إذا كانت صحيحة):
+- Build Command: pip install -r requirements.txt
+- Start Command:  python app.py
+- ثم: Manual Deploy <- Deploy latest commit
+
+ملفات JavaScript (داخل مجلد js/):
+الملفات الأربعة الناقصة (shader.js و charts.js و api.js و app.js) تمت كتابتها من جديد
+مطابقة لعناصر صفحة index.html ونقاط الـAPI في app.py، وهي داخل مجلد js/ في هذه الحزمة.
+عند الرفع إلى GitHub تأكد أن تبقى داخل مجلد js/ في جذر الريبو: js/app.js و js/api.js و js/shader.js و js/charts.js
+إذا رفعت الملفات واحدا واحدا من الجوال وتفرق مكانها، تحقق من وجود مجلد js/ في الريبو قبل النشر،
+ويمكن إنشاء أي ملف بداخله من GitHub عبر Add file > Create new file وكتابة اسمه بالمسار الكامل js/app.js
+
+التشغيل محليا:
+  python3 app.py
+  ثم افتح: http://localhost:8080
+حسابات تجريبية: student@gradtrack.edu / student123
+                 doctor@gradtrack.edu  / doctor123
+                 admin@gradtrack.edu   / admin123
