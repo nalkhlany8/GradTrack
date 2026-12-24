@@ -88,6 +88,24 @@ def init_db() -> None:
             action TEXT NOT NULL,
             created_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS notifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL DEFAULT '',
+            type TEXT NOT NULL DEFAULT 'info',
+            related_project_id INTEGER DEFAULT NULL,
+            related_task_id INTEGER DEFAULT NULL,
+            is_read INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
         """
     )
 
@@ -98,6 +116,20 @@ def init_db() -> None:
     project_cols = {r['name'] for r in conn.execute('PRAGMA table_info(projects)').fetchall()}
     if 'section_number' not in project_cols:
         conn.execute("ALTER TABLE projects ADD COLUMN section_number TEXT DEFAULT ''")
+    task_cols = {r['name'] for r in conn.execute('PRAGMA table_info(tasks)').fetchall()}
+    task_new_cols = [
+        ('student_response', "TEXT DEFAULT NULL"),          # executed | not_executed
+        ('execution_note', "TEXT NOT NULL DEFAULT ''"),      # إفادة الطالب
+        ('submission_link', "TEXT NOT NULL DEFAULT ''"),     # رابط دليل التنفيذ
+        ('submitted_at', "TEXT DEFAULT NULL"),
+        ('review_status', "TEXT DEFAULT NULL"),              # pending_review | approved | rejected | replied
+        ('supervisor_feedback', "TEXT NOT NULL DEFAULT ''"), # رد المشرف / سبب الرفض
+        ('reviewed_by', "INTEGER DEFAULT NULL"),
+        ('reviewed_at', "TEXT DEFAULT NULL"),
+    ]
+    for col_name, col_def in task_new_cols:
+        if col_name not in task_cols:
+            conn.execute(f"ALTER TABLE tasks ADD COLUMN {col_name} {col_def}")
 
     conn.commit()
     seed_data(conn)
@@ -108,6 +140,22 @@ def log_activity(conn: sqlite3.Connection, user_name: str, role: str, action: st
     conn.execute(
         "INSERT INTO activity_logs (user_name, role, action, created_at) VALUES (?, ?, ?, ?)",
         (user_name, role, action, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+    )
+
+
+def get_all_settings(conn: sqlite3.Connection) -> dict:
+    try:
+        rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    except Exception:
+        return {}
+    return {r["key"]: r["value"] for r in rows}
+
+
+def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
     )
 
 

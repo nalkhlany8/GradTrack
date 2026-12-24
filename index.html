@@ -87,6 +87,7 @@
           <p id="pageSubtitle">مرحباً بك في منصة متابعة المشروع</p>
         </div>
         <div style="display:flex; gap:10px; flex-wrap:wrap;">
+          <button id="notifBtn" class="btn btn-ghost btn-sm" title="الإشعارات">🔔 الإشعارات <span id="notifBadge" class="badge badge-critical hidden">0</span></button>
           <button id="refreshBtn" class="btn btn-ghost btn-sm">🔄 تحديث البيانات</button>
           <button id="openChatTopBtn" class="btn btn-primary btn-sm">💬 فتح الشات بوت</button>
         </div>
@@ -103,6 +104,9 @@
 
       <!-- 4) مركز وكيل الذكاء الاصطناعي (AI Agent) -->
       <section id="viewAIAgent" class="view-section hidden"></section>
+
+      <!-- 4ب) الإشعارات والمراسلات -->
+      <section id="viewNotifications" class="view-section hidden"></section>
 
       <!-- 5) متصفح المشروع + مختبر WebGL Shader -->
       <section id="viewProjectBrowser" class="view-section hidden">

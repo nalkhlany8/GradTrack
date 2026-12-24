@@ -1,4 +1,5 @@
-from datetime import datetime
+import random
+from datetime import datetime, timedelta, date
 from typing import Dict, List, Any
 
 
@@ -325,3 +326,164 @@ def generate_chatbot_reply(
         )
 
     return {"reply": reply, "suggestions": suggestions}
+
+
+# ---------------------------------------------------------------------------
+# ميزات خطّة التطوير: توليد أفكار مشاريع + توزيع المهام على الأسابيع
+# ---------------------------------------------------------------------------
+
+def _to_date(value):
+    """تحويل تاريخ نصي (YYYY-MM-DD[ وقت]) إلى date أو None"""
+    if not value:
+        return None
+    text = str(value).strip()[:10]
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").date()
+    except Exception:
+        return None
+
+
+_PROJECT_DOMAINS = [
+    ("التعليم الجامعي", "متابعة مشاريع التخرج وتنظيم المناقشات الأكاديمية", "الطلاب وأعضاء هيئة التدريس"),
+    ("التعليم المدرسي", "إدارة الحصص الدراسية ومتابعة تقدم الطلاب", "المدارس وأولياء الأمور"),
+    ("الصحة والعيادات", "حجز المواعيد الطبية ومتابعة حالة المرضى", "العيادات والمراكز الطبية"),
+    ("التجارة الإلكترونية", "عرض المنتجات وإدارة الطلبات والمخزون", "المتاجر ورواد الأعمال"),
+    ("الزراعة الذكية", "مراقبة المحاصيل والري وجدولة الحصاد", "المزارع والجمعيات الزراعية"),
+    ("النقل والمواصلات", "تتبع المركبات وجدولة الرحلات والصيانة", "شركات النقل والأساطيل"),
+    ("المكتبات الرقمية", "فهرسة الكتب وإعارتها ومتابعة القرّاء", "المكتبات الجامعية والعامة"),
+    ("خدمة العملاء", "استقبال التذاكر والردود وقياس رضا العملاء", "الشركات وفرق الدعم الفني"),
+    ("الطاقة وترشيد الاستهلاك", "مراقبة استهلاك الطاقة وتنبيهات الهدر", "المباني والمنشآت"),
+    ("إدارة الفعاليات", "تسجيل الحضور وجدولة الجلسات والمتحدثين", "الجامعات ومنظمو المؤتمرات"),
+    ("سوق العمل والتدريب", "ربط الخريجين بالفرص التدريبية والوظيفية", "الباحثون عن عمل والشركات"),
+    ("الأمن السيبراني", "رصد التهديدات وتنبيهات الوصول المشبوه", "إدارات تقنية المعلومات"),
+]
+
+_PROJECT_TECHS = [
+    ("الذكاء الاصطناعي التنبؤي", "نماذج تعلم آلي تتوقع المشكلات قبل حدوثها"),
+    ("تطبيقات ويب تفاعلية WebGL", "واجهات غنية بالرسوم ثنائية وثلاثية الأبعاد"),
+    ("تطبيقات الجوال مع الإشعارات الفورية", "تنبيهات لحظية وتجربة استخدام سريعة"),
+    ("إنترنت الأشياء IoT", "حساسات متصلة تجمع البيانات لحظياً"),
+    ("تحليل البيانات واللوحات الذكية", "تقارير ولوحات قياس تفاعلية"),
+    ("الروبوتات المساعدة والدردشة الذكية", "مساعدون آليون يردون ويقترحون الحلول"),
+    ("الحوسبة السحابية", "استضافة مرنة وقابلة للتوسع"),
+    ("الواقع المعزز AR", "تجربة تفاعلية تدمج الرقمي بالواقع"),
+]
+
+_DEFAULT_TASK_TEMPLATE = [
+    ("تحليل المتطلبات ودراسة الجدوى", "التحليل والتخطيط", "high", "وثيقة تحليل المتطلبات"),
+    ("تصميم النظام وقواعد البيانات", "التصميم", "high", "مخططات التصميم وهيكل قاعدة البيانات"),
+    ("تطوير الوحدات البرمجية الأساسية", "التنفيذ", "high", "كود الوحدات الأساسية"),
+    ("ربط الواجهات بالخادم واختبار التكامل", "التنفيذ", "medium", "نسخة عاملة متكاملة"),
+    ("اختبار النظام وتوثيق النتائج", "الاختبار", "medium", "تقرير الاختبار"),
+    ("إعداد العرض النهائي والتسليم", "التسليم النهائي", "high", "العرض التقديمي والنسخة النهائية"),
+]
+
+
+def generate_project_ideas(keywords: str = "", department: str = "", count: int = 5) -> List[Dict[str, Any]]:
+    """توليد أفكار مشاريع تخرج مقترحة (قواعد محلية، بدون خدمات خارجية)"""
+    count = max(1, min(int(count or 5), 10))
+    seed_text = (keywords or "") + "|" + (department or "")
+    seed = abs(sum((i + 1) * ord(c) for i, c in enumerate(seed_text))) % (2 ** 31 - 1) + 7
+    rng = random.Random(seed)
+
+    combos = [(d, t) for d in _PROJECT_DOMAINS for t in _PROJECT_TECHS]
+    rng.shuffle(combos)
+
+    kw = (keywords or "").strip()
+    ideas = []
+    for idx, (domain, tech) in enumerate(combos[:count]):
+        d_name, problem, users = domain
+        tech_name, tech_desc = tech
+        focus = ("حول " + kw) if kw else ("لمعالجة مشكلة: " + problem)
+        title = "منصة " + tech_name + " في " + d_name
+        if kw:
+            title = kw[:60] + " باستخدام " + tech_name
+        description = (
+            "يقترح المشروع بناء نظام في مجال " + d_name + " " + focus + "، "
+            "يعتمد على " + tech_name + " (" + tech_desc + ")، ويخدم بشكل أساسي: " + users + ". "
+            "يتضمن النظام لوحات متابعة وتقارير وإشعارات للمستخدمين المعنيين."
+        )
+        ideas.append({
+            "title": title,
+            "description": description,
+            "category": d_name,
+            "technology": tech_name,
+            "department": department or "علوم الحاسوب",
+            "expected_tasks": [
+                {"title": t, "stage": st, "priority": pr, "deliverable": dl}
+                for (t, st, pr, dl) in _DEFAULT_TASK_TEMPLATE
+            ],
+        })
+    return ideas
+
+
+def build_week_plan(project: Dict[str, Any], tasks: List[Dict[str, Any]],
+                    settings: Dict[str, str] = None, start_date: str = None,
+                    weeks_requested: int = None) -> Dict[str, Any]:
+    """توزيع مهام المشروع على الأسابيع بين بداية الفصل/البداية المعطاة ونهاية الفصل أو التسليم النهائي"""
+    settings = settings or {}
+    start = _to_date(start_date) or _to_date(settings.get("semester_start")) \
+        or _to_date(project.get("created_at") if project else None) or date.today()
+    end = _to_date(settings.get("final_deadline")) or _to_date(settings.get("semester_end")) \
+        or _to_date(project.get("deadline") if project else None)
+
+    if weeks_requested:
+        try:
+            total_weeks = max(1, min(int(weeks_requested), 52))
+        except Exception:
+            total_weeks = 0
+    else:
+        total_weeks = 0
+    if not total_weeks:
+        if end and end > start:
+            total_weeks = max(1, (end - start).days // 7)
+        else:
+            total_weeks = 12
+    total_weeks = max(1, min(total_weeks, 52))
+
+    remaining = [t for t in (tasks or []) if t.get("status") != "completed"]
+    planned_tasks = remaining if remaining else list(tasks or [])
+    is_template = len(planned_tasks) == 0
+
+    weeks = []
+    for w in range(total_weeks):
+        w_from = start + timedelta(days=7 * w)
+        w_to = w_from + timedelta(days=6)
+        if end and w_to > end and w == total_weeks - 1:
+            w_to = end
+        weeks.append({
+            "week_number": w + 1,
+            "from": w_from.isoformat(),
+            "to": w_to.isoformat(),
+            "tasks": [],
+        })
+
+    if is_template:
+        # خطة مراحل افتراضية عند عدم وجود مهام مسجلة بعد
+        per_week = max(1, total_weeks // max(1, len(_DEFAULT_TASK_TEMPLATE)))
+        for wi, week in enumerate(weeks):
+            ti = min(wi // per_week, len(_DEFAULT_TASK_TEMPLATE) - 1)
+            t, st, pr, dl = _DEFAULT_TASK_TEMPLATE[ti]
+            week["tasks"].append({
+                "id": None, "title": t, "stage": st, "priority": pr, "deliverable": dl,
+            })
+    else:
+        per_week = max(1, -(-len(planned_tasks) // total_weeks))  # ceil
+        for wi, week in enumerate(weeks):
+            chunk = planned_tasks[wi * per_week:(wi + 1) * per_week]
+            for t in chunk:
+                week["tasks"].append({
+                    "id": t.get("id"), "title": t.get("title", ""),
+                    "stage": t.get("stage", ""), "priority": t.get("priority", "medium"),
+                    "deliverable": t.get("deliverable", ""),
+                })
+
+    return {
+        "project_id": project.get("id") if project else None,
+        "project_title": project.get("title", "") if project else "",
+        "start": start.isoformat(),
+        "end": end.isoformat() if end else (start + timedelta(days=7 * total_weeks - 1)).isoformat(),
+        "total_weeks": total_weeks,
+        "is_template": is_template,
+        "weeks": weeks,
+    }
