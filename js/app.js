@@ -17,13 +17,19 @@
   var countdownTimer = null;
   var toastTimer = null;
   var chatWelcomed = false;
+  var lastSettings = null;
+  var lastStudentsList = null;
+  var lastIdeas = [];
+  var lastPlan = null;
+  var notifTimer = null;
 
   var VIEW_IDS = {
     student: 'viewStudentDashboard',
     supervisor: 'viewSupervisorDashboard',
     admin: 'viewAdminDashboard',
     ai: 'viewAIAgent',
-    browser: 'viewProjectBrowser'
+    browser: 'viewProjectBrowser',
+    notifications: 'viewNotifications'
   };
 
   /* ---------- أدوات مساعدة ---------- */
@@ -164,6 +170,7 @@
     }
     items.push({ view: 'ai', label: '🤖 وكيل الذكاء الاصطناعي' });
     items.push({ view: 'browser', label: '🗂️ متصفح المشروع والـ Shader' });
+    items.push({ view: 'notifications', label: '🔔 الإشعارات' });
     return items;
   }
 
@@ -182,7 +189,8 @@
       supervisor: ['👨‍🏫 لوحة متابعة المشرف', 'طلابك ومشاريعهم ومؤشرات الخطر والوتيرة'],
       admin: ['🛡️ لوحة تحكم الأدمن', 'إدارة المستخدمين والمشاريع والمهام وسجل النشاط'],
       ai: ['🤖 مركز وكيل الذكاء الاصطناعي', 'تحليل تلقائي للحالة والخطوة التالية والتنبيهات'],
-      browser: ['🗂️ متصفح المشروع ومختبر الـ Shader', 'استعرض الملفات وأنشئ مخرجات وجرّب مؤثر WebGL الحي']
+      browser: ['🗂️ متصفح المشروع ومختبر الـ Shader', 'استعرض الملفات وأنشئ مخرجات وجرّب مؤثر WebGL الحي'],
+      notifications: ['🔔 الإشعارات والمراسلات', 'إفادات التنفيذ وردود المشرف وتقارير الوكيل الذكي']
     };
     return titles[view] || titles.student;
   }
@@ -205,6 +213,7 @@
       else if (view === 'admin') { setLoading(VIEW_IDS.admin); await loadAdminFlow(); }
       else if (view === 'ai') { setLoading(VIEW_IDS.ai); await loadAIFlow(); }
       else if (view === 'browser') { await loadTree(); }
+      else if (view === 'notifications') { setLoading(VIEW_IDS.notifications); await loadNotificationsFlow(); }
     } catch (err) {
       if (handleUnauthorized(err)) return;
       showToast((err && err.message) || 'تعذر تحميل البيانات', true);
@@ -238,11 +247,13 @@
     renderNav();
     var landing = user.role === 'supervisor' ? 'supervisor' : user.role === 'admin' ? 'admin' : 'student';
     switchView(landing);
+    startNotifPolling();
     showToast('مرحباً بك، ' + (user.full_name || '') + ' 👋');
   }
 
   function exitApp() {
     stopCountdown();
+    stopNotifPolling();
     api.clearSession();
     currentUser = null;
     selectedStudentId = null;
@@ -255,6 +266,7 @@
     $('chatDrawer').classList.add('hidden');
     $('chatMessages').innerHTML = '';
     $('chatSuggestions').innerHTML = '';
+    $('notifBadge').classList.add('hidden');
     chatWelcomed = false;
     $('loginView').classList.remove('hidden');
     $('loginError').classList.add('hidden');
@@ -289,6 +301,8 @@
         }
       }
     }
+    try { var sRes = await api.settings(); lastSettings = sRes.settings || {}; }
+    catch (e) { lastSettings = lastSettings || {}; }
     var data = await api.studentDashboard(sid || undefined);
     lastStudentData = data;
     renderStudent(data);
@@ -330,6 +344,14 @@
       '<div class="cd-unit"><span class="num cd-num" data-unit="mins">00</span><span class="lbl">دقيقة</span></div>' +
       '<div class="cd-unit"><span class="num cd-num" data-unit="secs">00</span><span class="lbl">ثانية</span></div>' +
       '</div>';
+
+    var settingsHTML = '';
+    if (lastSettings && (lastSettings.final_deadline || lastSettings.discussion_date || lastSettings.semester_end)) {
+      settingsHTML = '<div class="card" style="margin-bottom:18px;padding:14px 18px"><strong>📅 مواعيد النظام الأكاديمي:</strong> ' +
+        (lastSettings.semester_start ? 'الفصل: ' + esc(lastSettings.semester_start) + ' ← ' + esc(lastSettings.semester_end || '') + ' • ' : '') +
+        (lastSettings.final_deadline ? badge('التسليم النهائي: ' + lastSettings.final_deadline, 'badge-warning') + ' ' : '') +
+        (lastSettings.discussion_date ? badge('موعد المناقشات: ' + lastSettings.discussion_date, 'badge-info') : '') + '</div>';
+    }
 
     var bannerHTML =
       '<div class="achievement-banner ' + (achieved ? 'yes' : 'no') + '">' +
@@ -375,27 +397,77 @@
       progressTrack(pct) + stagesHTML +
       '</div></div></div>';
 
+    var pendingReviews = tasks.filter(function (t) { return t.review_status === 'pending_review'; }).length;
+
+    function workflowBadge(t) {
+      if (t.review_status === 'approved' || t.status === 'completed') return badge('✅ تنفيذ معتمد من المشرف', 'badge-success');
+      if (t.review_status === 'pending_review' && t.student_response === 'executed') return badge('⏳ بانتظار اعتماد المشرف', 'badge-warning');
+      if (t.review_status === 'pending_review') return badge('⏳ بانتظار رد المشرف على إفادتك', 'badge-warning');
+      if (t.review_status === 'rejected') return badge('↩️ رُفضت إفادتك — عدّل وأعد الإرسال', 'badge-critical');
+      if (t.review_status === 'replied') return badge('💬 ردّ المشرف على إفادتك', 'badge-info');
+      if (t.status === 'in_progress') return badge('🔄 قيد التنفيذ', 'badge-info');
+      return badge('بانتظار العمل', 'badge-warning');
+    }
+
     var tasksHTML = tasks.length ? tasks.map(function (t) {
       var sm = statusMeta(t.status);
       var pm = priorityMeta(t.priority);
-      var editHTML = canEditTasks ?
-        '<div style="margin-top:8px"><label style="font-size:.82rem;color:var(--text-muted)">تغيير الحالة (للمشرف/الأدمن):</label> ' +
-        '<select class="task-status-select" data-task-id="' + t.id + '" data-current-status="' + esc(t.status) + '" style="max-width:220px;display:inline-block">' +
-        statusOptions(t.status) + '</select></div>' : '';
+      var isStudentOwner = currentUser && currentUser.role === 'student';
+      var canEditTasks = currentUser && (currentUser.role === 'supervisor' || currentUser.role === 'admin');
+      var isApproved = t.review_status === 'approved' || t.status === 'completed';
+
+      var studentReportHTML = t.student_response ?
+        '<p style="font-size:.86rem;margin-top:8px;color:var(--text-muted)">إفادتك: <strong style="color:#e2e8f0">' +
+        (t.student_response === 'executed' ? '✅ نفذت المهمة' : '⚠️ لم تُنفذ بعد') + '</strong>' +
+        (t.submitted_at ? ' • ' + esc(fmtDate(t.submitted_at)) : '') +
+        (t.execution_note ? '<br>«' + esc(t.execution_note) + '»' : '') +
+        (t.submission_link ? '<br>الدليل: <a href="' + esc(t.submission_link) + '" target="_blank" rel="noopener" style="color:var(--primary)">' + esc(t.submission_link) + '</a>' : '') +
+        '</p>' : '';
+
+      var feedbackHTML = t.supervisor_feedback ?
+        '<div class="alert-item ' + (t.review_status === 'rejected' ? 'critical' : 'success') + '" style="margin-top:10px"><strong>رد المشرف:</strong> ' + esc(t.supervisor_feedback) + '</div>' : '';
+
+      var executeFormHTML = '';
+      if (isStudentOwner && !isApproved) {
+        executeFormHTML =
+          '<form class="task-execute-form" data-task-id="' + t.id + '" style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px">' +
+          '<div class="form-group"><label>إفادة التنفيذ — هل نفذت هذه المهمة؟</label>' +
+          '<select class="exec-response"><option value="executed">✅ نفذت المهمة</option><option value="not_executed">⚠️ لم أنفذها بعد</option></select></div>' +
+          '<div class="form-group"><label>إفادتك (ماذا أنجزت؟ أو سبب عدم التنفيذ)</label>' +
+          '<textarea class="exec-note" rows="2" required placeholder="اكتب تفاصيل التنفيذ أو سبب التأخير...">' + esc(t.execution_note || '') + '</textarea></div>' +
+          '<div class="form-group"><label>رابط الدليل (اختياري: ملف أو رابط التسليم)</label>' +
+          '<input type="text" class="exec-link" placeholder="https://..." value="' + esc(t.submission_link || '') + '"></div>' +
+          '<button type="submit" class="btn btn-primary btn-sm">📨 إرسال الإفادة للمشرف</button></form>';
+      }
+
+      var reviewHTML = '';
+      if (canEditTasks && t.review_status === 'pending_review') {
+        reviewHTML =
+          '<div style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px">' +
+          '<div class="form-group"><label>رد المشرف / سبب الرفض (مطلوب للرفض والرد)</label>' +
+          '<input type="text" class="review-feedback" data-task-id="' + t.id + '" placeholder="اكتب ملاحظتك للطالب..."></div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+          (t.student_response === 'executed'
+            ? '<button type="button" class="btn btn-primary btn-sm" data-review-action="approve" data-task-id="' + t.id + '">✅ اعتماد التنفيذ</button>' +
+              '<button type="button" class="btn btn-danger btn-sm" data-review-action="reject" data-task-id="' + t.id + '">↩️ رفض الإفادة</button>'
+            : '<button type="button" class="btn btn-accent btn-sm" data-review-action="reply" data-task-id="' + t.id + '">💬 إرسال الرد للطالب</button>') +
+          '</div></div>';
+      }
+
       return '<div style="border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin-bottom:10px;background:rgba(7,11,20,.45)">' +
         '<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center">' +
         '<strong>' + esc(t.title) + '</strong>' + badge(sm.label, sm.cls) + '</div>' +
-        '<div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">' + badge(t.stage || '', 'badge-info') + badge('أولوية ' + pm.label, pm.cls) + '</div>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;margin:8px 0">' + badge(t.stage || '', 'badge-info') + badge('أولوية ' + pm.label, pm.cls) + workflowBadge(t) + '</div>' +
         (t.description ? '<p style="color:var(--text-muted);font-size:.88rem">' + esc(t.description) + '</p>' : '') +
         '<p style="font-size:.84rem;color:var(--text-muted);margin-top:6px">المخرج المطلوب: ' + esc(t.deliverable || '—') +
         (t.completed_at ? ' • أُنجزت: ' + esc(fmtDate(t.completed_at)) : '') +
         (t.due_date ? ' • موعد المهمة: ' + esc(fmtDate(t.due_date)) : '') + '</p>' +
-        editHTML + '</div>';
-    }).join('') : '<p style="color:var(--text-muted)">لا توجد مهام مسجلة لهذا المشروع بعد.</p>';
+        studentReportHTML + feedbackHTML + executeFormHTML + reviewHTML + '</div>';
+    }).join('') : '<p style="color:var(--text-muted)">لا توجد مهام مسندة إليك بعد. ستظهر هنا مهام مشروعك فور إنشائه وربطه بك من المشرف.</p>';
 
     var tasksCardHTML =
       '<div class="card">' +
-      '<div class="card-header"><h3>📋 مهام المشروع (' + tasks.length + ')</h3>' + badge(num(metrics && metrics.completed_tasks) + '/' + num(metrics && metrics.total_tasks) + ' منجزة', 'badge-success') + '</div>' +
+      '<div class="card-header"><h3>📋 مهام المشروع (' + tasks.length + ')</h3><span>' + badge(num(metrics && metrics.completed_tasks) + '/' + num(metrics && metrics.total_tasks) + ' منجزة', 'badge-success') + (pendingReviews ? ' ' + badge('⏳ ' + pendingReviews + ' بانتظار اعتماد المشرف', 'badge-warning') : '') + '</span></div>' +
       tasksHTML + '</div>';
 
     var notesHTML = notes.length ? notes.map(function (n) {
@@ -432,7 +504,7 @@
         : '<p style="color:var(--text-muted)">لا يوجد تحليل ذكي متاح حالياً.</p>') +
       '</div>';
 
-    sec.innerHTML = bannerHTML + kpisHTML +
+    sec.innerHTML = bannerHTML + settingsHTML + kpisHTML +
       '<div class="grid-2">' + projectCardHTML + tasksCardHTML + '</div>' +
       '<div class="grid-2">' + notesCardHTML + aiMiniHTML + '</div>';
 
@@ -448,7 +520,14 @@
   /* ---------- لوحة المشرف ---------- */
 
   async function loadSupervisorFlow() {
-    lastSupervisorData = await api.supervisorStudents();
+    var results = await Promise.all([
+      api.supervisorStudents(),
+      api.studentsList().catch(function () { return null; }),
+      api.settings().catch(function () { return null; })
+    ]);
+    lastSupervisorData = results[0];
+    if (results[1]) lastStudentsList = results[1];
+    if (results[2]) lastSettings = results[2].settings || {};
     renderSupervisor(lastSupervisorData);
   }
 
@@ -458,13 +537,86 @@
     var sum = data.cohort_summary || {};
     var avg = num(sum.avg_progress);
 
+    var pendingItems = [];
+    students.forEach(function (e) {
+      (e.tasks || []).forEach(function (t) {
+        if (t.review_status === 'pending_review') {
+          pendingItems.push({ task: t, project: e.project || {} });
+        }
+      });
+    });
+
     var kpisHTML = '<div class="grid-4">' +
       '<div class="kpi-card"><div class="label">👥 إجمالي الطلاب</div><div class="value">' + num(sum.total_students) + '</div><div class="sub">تحت إشرافك</div></div>' +
       '<div class="kpi-card"><div class="label">📈 متوسط الإنجاز</div><div class="value">' + avg + '%</div><div class="sub">لجميع الطلاب</div></div>' +
-      '<div class="kpi-card"><div class="label">✅ أنجزوا شيئاً</div><div class="value">' + num(sum.achieved_students) + '</div><div class="sub">لديهم مهام منجزة</div></div>' +
+      '<div class="kpi-card"><div class="label">✅ أنجزوا شيئاً</div><div class="value">' + num(sum.achieved_students) + '</div><div class="sub">لديهم مهام معتمدة</div></div>' +
       '<div class="kpi-card"><div class="label">⚠️ لم يبدأوا بعد</div><div class="value">' + num(sum.not_started_students) + '</div><div class="sub">يحتاجون متابعة</div></div>' +
       '<div class="kpi-card"><div class="label">🚨 معرّضون للخطر</div><div class="value">' + num(sum.at_risk_count !== undefined ? sum.at_risk_count : sum.at_risk_students) + '</div><div class="sub">مؤشر خطر 65 فأعلى</div></div>' +
+      '<div class="kpi-card"><div class="label">📨 بانتظار اعتمادك</div><div class="value">' + pendingItems.length + '</div><div class="sub">إفادات تنفيذ من الطلاب</div></div>' +
       '</div>';
+
+    var settingsHTML = '';
+    if (lastSettings && (lastSettings.final_deadline || lastSettings.discussion_date)) {
+      settingsHTML = '<div class="card" style="margin-bottom:18px;padding:14px 18px"><strong>📅 مواعيد النظام:</strong> ' +
+        (lastSettings.final_deadline ? badge('التسليم النهائي: ' + lastSettings.final_deadline, 'badge-warning') + ' ' : '') +
+        (lastSettings.discussion_date ? badge('المناقشات: ' + lastSettings.discussion_date, 'badge-info') : '') + '</div>';
+    }
+
+    var studentOptions = ((lastStudentsList && lastStudentsList.students) || []).map(function (u) {
+      var label = u.full_name + ' — ' + u.email + (u.project_title ? ' (مشروع قائم: ' + u.project_title + ')' : ' (بدون مشروع بعد)');
+      return '<option value="' + u.id + '">' + esc(label) + '</option>';
+    }).join('');
+    var supervisorSelectHTML = '';
+    if (currentUser && currentUser.role === 'admin') {
+      var supOptions = ((lastStudentsList && lastStudentsList.supervisors) || []).map(function (u) {
+        return '<option value="' + u.id + '">' + esc(u.full_name + ' — ' + roleLabel(u.role)) + '</option>';
+      }).join('');
+      supervisorSelectHTML = '<div class="form-group"><label>المشرف</label><select name="supervisor_id">' + supOptions + '</select></div>';
+    } else {
+      supervisorSelectHTML = '<div class="form-group"><label>المشرف</label><input type="text" value="' + esc(currentUser ? currentUser.full_name : '') + '" disabled></div>';
+    }
+
+    var createProjectHTML =
+      '<div class="card" style="margin-bottom:18px"><div class="card-header"><h3>📌 إنشاء مشروع جديد وربطه بمتدرب</h3></div>' +
+      '<form id="supervisorProjectForm">' +
+      '<div class="form-group"><label>عنوان المشروع</label><input type="text" name="title" required placeholder="عنوان مشروع التخرج"></div>' +
+      '<div class="form-group"><label>وصف / تعريف المشروع</label><textarea name="description" rows="2" placeholder="نبذة تعريفية عن المشروع وأهدافه"></textarea></div>' +
+      '<div class="grid-2">' +
+      '<div class="form-group"><label>المتدرب / الطالب</label><select name="student_id" required>' + studentOptions + '</select></div>' +
+      supervisorSelectHTML +
+      '</div>' +
+      '<div class="grid-2">' +
+      '<div class="form-group"><label>موعد التسليم (اختياري — الافتراضي من إعدادات الفصل)</label><input type="date" name="deadline"></div>' +
+      '<div class="form-group"><label>الشعبة / القسم</label><input type="text" name="section_number" placeholder="مثال: شعبة 1"></div>' +
+      '</div>' +
+      '<div class="form-group"><label>المهام الأولية (اختياري — كل مهمة في سطر بالصيغة: العنوان | المرحلة | الأولوية)</label>' +
+      '<textarea name="tasks_text" rows="3" placeholder="تحليل المتطلبات | التحليل والتخطيط | عالية&#10;تطوير النظام | التنفيذ | عالية"></textarea></div>' +
+      '<button type="submit" class="btn btn-primary btn-sm">💾 إنشاء المشروع وربطه بالمتدرب</button></form></div>';
+
+    var pendingHTML = '';
+    if (pendingItems.length) {
+      var items = pendingItems.map(function (it) {
+        var t = it.task;
+        var pr = it.project || {};
+        var actionsHTML = t.student_response === 'executed'
+          ? '<button type="button" class="btn btn-primary btn-sm" data-review-action="approve" data-task-id="' + t.id + '">✅ اعتماد التنفيذ</button>' +
+            '<button type="button" class="btn btn-danger btn-sm" data-review-action="reject" data-task-id="' + t.id + '">↩️ رفض الإفادة</button>'
+          : '<button type="button" class="btn btn-accent btn-sm" data-review-action="reply" data-task-id="' + t.id + '">💬 إرسال الرد للطالب</button>';
+        return '<div class="alert-item">' +
+          '<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><strong>📋 ' + esc(t.title) + '</strong>' +
+          badge(t.student_response === 'executed' ? '✅ الطالب: منفذة' : '⚠️ الطالب: لم تُنفذ', t.student_response === 'executed' ? 'badge-success' : 'badge-warning') + '</div>' +
+          '<p style="font-size:.88rem;color:var(--text-muted);margin-top:4px">الطالب: ' + esc(pr.student_name || '—') + ' • المشروع: ' + esc(pr.title || '—') +
+          (t.submitted_at ? ' • ' + esc(fmtDate(t.submitted_at)) : '') + '</p>' +
+          (t.execution_note ? '<p style="font-size:.9rem;margin-top:4px">إفادة الطالب: «' + esc(t.execution_note) + '»</p>' : '') +
+          (t.submission_link ? '<p style="font-size:.84rem;margin-top:2px">الدليل: <a href="' + esc(t.submission_link) + '" target="_blank" rel="noopener" style="color:var(--primary)">' + esc(t.submission_link) + '</a></p>' : '') +
+          '<div class="form-group" style="margin-top:8px"><input type="text" class="review-feedback" data-task-id="' + t.id + '" placeholder="ردك للطالب / سبب الرفض (مطلوب للرفض والرد)..."></div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' + actionsHTML +
+          (pr.student_id ? '<button type="button" class="btn btn-ghost btn-sm" data-open-student="' + pr.student_id + '">فتح لوحة الطالب ←</button>' : '') +
+          '</div></div>';
+      }).join('');
+      pendingHTML = '<div class="card" style="margin-bottom:18px"><div class="card-header"><h3>📨 إفادات بانتظار اعتمادك / ردّك</h3>' +
+        badge(pendingItems.length + ' إفادة', 'badge-warning') + '</div>' + items + '</div>';
+    }
 
     var rows = students.map(function (e) {
       var p = e.project || {};
@@ -490,11 +642,11 @@
       '<div class="table-wrap"><table><thead><tr>' +
       '<th>الطالب</th><th>المشروع</th><th>الإنجاز</th><th>المهام</th><th>الوقت المتبقي</th><th>حالة الوكيل الذكي</th><th></th>' +
       '</tr></thead><tbody>' + rows + '</tbody></table></div>'
-      : '<p style="color:var(--text-muted)">لا يوجد طلاب مرتبطون بحسابك حتى الآن.</p>';
+      : '<p style="color:var(--text-muted)">لا يوجد طلاب مرتبطون بحسابك حتى الآن. أنشئ مشروعاً جديداً من النموذج أعلاه واربطه بمتدرب.</p>';
 
-    sec.innerHTML = kpisHTML +
+    sec.innerHTML = kpisHTML + settingsHTML + createProjectHTML + pendingHTML +
       '<div class="card"><div class="card-header"><h3>👨‍🏫 الطلاب ومشاريعهم</h3>' + badge(students.length + ' طالب', 'badge-info') + '</div>' +
-      '<p style="color:var(--text-muted);font-size:.88rem;margin-bottom:12px">اضغط «عرض ومتابعة» لفتح لوحة الطالب كاملة: مهامه، ملاحظاتك، وتقييمه.</p>' +
+      '<p style="color:var(--text-muted);font-size:.88rem;margin-bottom:12px">اضغط «عرض ومتابعة» لفتح لوحة الطالب كاملة: مهامه، إفادات تنفيذه، ملاحظاتك واعتماداتك.</p>' +
       tableHTML + '</div>';
 
     if (window.GTCharts) window.GTCharts.animateBars(sec);
@@ -504,10 +656,46 @@
   /* ---------- مركز الوكيل الذكي ---------- */
 
   async function loadAIFlow() {
+    if (currentUser && currentUser.role !== 'student' && !lastSupervisorData) {
+      try { lastSupervisorData = await api.supervisorStudents(); } catch (e) { /* ignore */ }
+    }
     if (!lastStudentData || !lastStudentData.ai_agent) {
       await loadStudentFlow();
     }
     renderAI(lastStudentData);
+  }
+
+  function renderIdeasHTML(ideas) {
+    if (!ideas || !ideas.length) {
+      return '<p style="color:var(--text-muted);font-size:.88rem">اكتب اهتماماتك أو كلمات مفتاحية ثم اضغط «توليد الأفكار».</p>';
+    }
+    var canUse = currentUser && (currentUser.role === 'supervisor' || currentUser.role === 'admin');
+    return ideas.map(function (idea, idx) {
+      var tasksNames = (idea.expected_tasks || []).map(function (t) { return t.title; }).join(' • ');
+      var useBtn = canUse ? '<div style="margin-top:8px"><button type="button" class="btn btn-primary btn-sm" data-use-idea="' + idx + '">📌 استخدام الفكرة كمشروع جديد</button></div>' : '';
+      return '<div class="alert-item">' +
+        '<strong>' + esc(idea.title) + '</strong>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">' + badge(idea.category || '', 'badge-info') + badge(idea.technology || '', 'badge-warning') + '</div>' +
+        '<p style="font-size:.88rem;color:var(--text-muted)">' + esc(idea.description || '') + '</p>' +
+        (tasksNames ? '<p style="font-size:.82rem;color:var(--text-muted);margin-top:6px">مهام مقترحة: ' + esc(tasksNames) + '</p>' : '') +
+        useBtn + '</div>';
+    }).join('');
+  }
+
+  function renderPlanHTML(plan) {
+    if (!plan) {
+      return '<p style="color:var(--text-muted);font-size:.88rem">اختر المشروع ثم اضغط «توزيع المهام على الأسابيع» لحساب الخطة وحفظ مواعيد استحقاق كل مهمة.</p>';
+    }
+    var head = '<p style="font-size:.88rem;margin-bottom:10px"><strong>' + esc(plan.project_title || '') + '</strong> • ' +
+      plan.total_weeks + ' أسبوع (' + esc(plan.start) + ' ← ' + esc(plan.end) + ')' +
+      (plan.is_template ? ' ' + badge('خطة مراحل افتراضية — لا مهام مسجلة بعد', 'badge-warning') : '') + '</p>';
+    var items = (plan.weeks || []).map(function (w) {
+      var names = (w.tasks || []).map(function (t) { return esc(t.title); }).join(' • ') || 'لا مهام هذا الأسبوع';
+      return '<div class="alert-item" style="padding:9px 12px"><strong>الأسبوع ' + w.week_number + '</strong> ' +
+        '<small style="color:var(--text-muted)">' + esc(w.from) + ' ← ' + esc(w.to) + '</small>' +
+        '<p style="font-size:.88rem;color:var(--text-muted);margin-top:3px">' + names + '</p></div>';
+    }).join('');
+    return head + items;
   }
 
   function renderAI(data) {
@@ -515,15 +703,66 @@
     var ai = data && data.ai_agent;
     var metrics = data && data.metrics;
     var project = data && data.project;
+    var tasks = (data && data.tasks) || [];
+
+    var planProjects = [];
+    if (project) planProjects.push({ id: project.id, title: project.title });
+    if (lastSupervisorData && lastSupervisorData.students) {
+      lastSupervisorData.students.forEach(function (e) {
+        if (e.project && !planProjects.some(function (x) { return x.id === e.project.id; })) {
+          planProjects.push({ id: e.project.id, title: e.project.title + ' — ' + (e.project.student_name || '') });
+        }
+      });
+    }
+    var planOptions = planProjects.length
+      ? planProjects.map(function (pr) { return '<option value="' + pr.id + '">' + esc(pr.title) + '</option>'; }).join('')
+      : '<option value="">لا يوجد مشروع متاح بعد</option>';
+
+    var ideasCardHTML =
+      '<div class="card"><div class="card-header"><h3>💡 توليد أفكار للمشاريع</h3></div>' +
+      '<form id="aiIdeasForm">' +
+      '<div class="form-group"><label>اهتمامات / كلمات مفتاحية</label><input type="text" name="keywords" placeholder="مثال: تطبيق حجوزات عيادات، مكتبة رقمية، منصة تعليم..."></div>' +
+      '<div class="grid-2">' +
+      '<div class="form-group"><label>القسم / المجال</label><input type="text" name="department" value="' + esc(currentUser ? currentUser.department || '' : '') + '" placeholder="علوم الحاسوب"></div>' +
+      '<div class="form-group"><label>عدد الأفكار</label><select name="count"><option value="3">3 أفكار</option><option value="5" selected>5 أفكار</option><option value="8">8 أفكار</option></select></div>' +
+      '</div>' +
+      '<button type="submit" class="btn btn-primary btn-sm">🤖 توليد الأفكار</button></form>' +
+      '<div id="aiIdeasResults" style="margin-top:14px">' + renderIdeasHTML(lastIdeas) + '</div></div>';
+
+    var planCardHTML =
+      '<div class="card"><div class="card-header"><h3>🗓️ توزيع المهام على الأسابيع</h3></div>' +
+      '<form id="aiPlanForm">' +
+      '<div class="form-group"><label>المشروع</label><select name="project_id" required>' + planOptions + '</select></div>' +
+      '<div class="form-group"><label>عدد الأسابيع (اتركه فارغاً ليُحسب من بداية الفصل إلى التسليم النهائي)</label><input type="number" name="weeks" min="1" max="52" placeholder="تلقائي حسب الفصل"></div>' +
+      '<button type="submit" class="btn btn-primary btn-sm">🗓️ توزيع وحفظ مواعيد الاستحقاق</button></form>' +
+      '<div id="aiPlanResults" style="margin-top:14px">' + renderPlanHTML(lastPlan) + '</div></div>';
+
+    var notifyCardHTML =
+      '<div class="card" style="margin-bottom:18px"><div class="card-header"><h3>📨 مراسلة الطرفين بالإنجازات</h3></div>' +
+      '<p style="color:var(--text-muted);font-size:.9rem;margin-bottom:12px">يرسل الوكيل الذكي تقرير إنجاز محدّثاً (نسبة الإنجاز المعتمد، الإفادات بانتظار الاعتماد، الحالة العامة، والخطوة التالية) إلى إشعارات الطالب والمشرف فوراً. كما تصل إشعارات تلقائية عند إفادة الطالب واعتماد/رفض المشرف.</p>' +
+      (project
+        ? '<button type="button" class="btn btn-primary btn-sm" id="aiNotifyBtn" data-project-id="' + project.id + '">📨 إرسال تقرير الإنجاز الآن إلى المشرف والطالب</button>'
+        : '<p style="color:var(--text-muted)">لا يوجد مشروع محدد حالياً لإرسال تقرير عنه.</p>') +
+      '</div>';
 
     if (!ai || !project) {
-      sec.innerHTML = '<div class="card"><div class="card-header"><h3>🤖 مركز وكيل الذكاء الاصطناعي</h3></div>' +
-        '<p style="color:var(--text-muted);margin-bottom:12px">لا توجد بيانات مشروع متاحة للتحليل بعد. افتح لوحة الطالب أولاً ثم عُد إلى هنا.</p>' +
-        '<button type="button" class="btn btn-primary btn-sm" data-goto-view="student">فتح لوحة الطالب</button></div>';
+      sec.innerHTML =
+        '<div class="card" style="margin-bottom:18px"><div class="card-header"><h3>🤖 مركز وكيل الذكاء الاصطناعي</h3></div>' +
+        '<p style="color:var(--text-muted)">لا توجد بيانات مشروع كافية للتحليل بعد — افتح لوحة الطالب أولاً لتفعيل التحليل والمتابعة، ويمكنك مع ذلك توليد أفكار مشاريع من البطاقة التالية.</p></div>' +
+        '<div class="grid-2">' + ideasCardHTML + planCardHTML + '</div>' + notifyCardHTML;
       return;
     }
 
     var risk = num(ai.risk_score);
+
+    var kpisHTML = '<div class="grid-4">' +
+      '<div class="kpi-card"><div class="label">🚦 مؤشر الخطر</div><div class="value">' + risk + ' / 100</div><div class="sub">' + esc(ai.health_status || '') + '</div>' +
+      progressTrack(risk, riskColor(risk)) + '</div>' +
+      '<div class="kpi-card"><div class="label">🎯 نسبة الإنجاز</div><div class="value">' + num(metrics && metrics.progress_pct) + '%</div><div class="sub">' + num(metrics && metrics.completed_tasks) + ' من ' + num(metrics && metrics.total_tasks) + ' مهام (معتمدة من المشرف)</div></div>' +
+      '<div class="kpi-card"><div class="label">⏳ الوقت المتبقي</div><div class="value">' + num(metrics && metrics.remaining_days) + ' يوم</div><div class="sub">' + (metrics && metrics.is_overdue ? 'تجاوز الموعد النهائي!' : 'حتى موعد التسليم') + '</div></div>' +
+      '<div class="kpi-card"><div class="label">📅 الوتيرة المطلوبة</div><div class="value" style="font-size:1.05rem;padding-top:8px">' + esc(ai.required_pace || '—') + '</div><div class="sub">وفق حساب الوكيل</div></div>' +
+      '</div>';
+
     var alertsHTML = (ai.alerts || []).length ? ai.alerts.map(function (al) {
       return '<div class="alert-item ' + esc(al.level) + '">' +
         '<strong>' + esc(al.title) + '</strong>' +
@@ -532,16 +771,25 @@
 
     var ns = ai.next_step || {};
     var pm = priorityMeta(ns.priority);
-    var planHTML = (ns.action_plan || []).map(function (step) { return '<li>' + esc(step) + '</li>'; }).join('');
+    var planStepsHTML = (ns.action_plan || []).map(function (step) { return '<li>' + esc(step) + '</li>'; }).join('');
 
-    sec.innerHTML =
-      '<div class="grid-4">' +
-      '<div class="kpi-card"><div class="label">🚦 مؤشر الخطر</div><div class="value">' + risk + ' / 100</div><div class="sub">' + esc(ai.health_status || '') + '</div>' +
-      progressTrack(risk, riskColor(risk)) + '</div>' +
-      '<div class="kpi-card"><div class="label">🎯 نسبة الإنجاز</div><div class="value">' + num(metrics && metrics.progress_pct) + '%</div><div class="sub">' + num(metrics && metrics.completed_tasks) + ' من ' + num(metrics && metrics.total_tasks) + ' مهام</div></div>' +
-      '<div class="kpi-card"><div class="label">⏳ الوقت المتبقي</div><div class="value">' + num(metrics && metrics.remaining_days) + ' يوم</div><div class="sub">' + (metrics && metrics.is_overdue ? 'تجاوز الموعد النهائي!' : 'حتى موعد التسليم') + '</div></div>' +
-      '<div class="kpi-card"><div class="label">📅 الوتيرة المطلوبة</div><div class="value" style="font-size:1.05rem;padding-top:8px">' + esc(ai.required_pace || '—') + '</div><div class="sub">وفق حساب الوكيل</div></div>' +
-      '</div>' +
+    var followHTML = '';
+    if (tasks.length) {
+      var rows = tasks.map(function (t) {
+        var st;
+        if (t.review_status === 'approved' || t.status === 'completed') st = badge('✅ معتمد', 'badge-success');
+        else if (t.review_status === 'pending_review' && t.student_response === 'executed') st = badge('⏳ بانتظار اعتماد المشرف', 'badge-warning');
+        else if (t.review_status === 'pending_review') st = badge('📨 بانتظار رد المشرف', 'badge-warning');
+        else if (t.review_status === 'rejected') st = badge('↩️ مرفوضة — بانتظار إعادة الإرسال', 'badge-critical');
+        else if (t.review_status === 'replied') st = badge('💬 ردّ المشرف مسجل', 'badge-info');
+        else if (t.status === 'in_progress') st = badge('🔄 قيد التنفيذ', 'badge-info');
+        else st = badge('⏳ لم تبدأ', 'badge-warning');
+        return '<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:7px 0;border-bottom:1px solid var(--border)"><span>' + esc(t.title) + '</span>' + st + '</div>';
+      }).join('');
+      followHTML = '<div class="card" style="margin-bottom:18px"><div class="card-header"><h3>📡 متابعة تنفيذ المهام</h3></div>' + rows + '</div>';
+    }
+
+    sec.innerHTML = kpisHTML +
       '<div class="grid-2">' +
       '<div class="card"><div class="card-header"><h3>🚨 تنبيهات الوكيل</h3>' + badge(ai.health_status || '', healthMeta(ai.health_code).cls) + '</div>' + alertsHTML + '</div>' +
       '<div class="card"><div class="card-header"><h3>🎯 الخطوة التالية المقترحة</h3>' + badge('أولوية ' + pm.label, pm.cls) + '</div>' +
@@ -549,8 +797,11 @@
       '<p style="font-size:.9rem"><strong>المرحلة:</strong> ' + esc(ns.stage || '—') + '</p>' +
       '<p style="font-size:.9rem"><strong>المخرج المطلوب:</strong> ' + esc(ns.deliverable || '—') + '</p>' +
       '<p style="font-size:.9rem"><strong>النافذة الموصى بها:</strong> ' + esc(ns.recommended_window || '—') + '</p>' +
-      '<p style="font-weight:700;margin:12px 0 6px">خطة العمل:</p><ol style="margin-right:18px;font-size:.9rem;color:var(--text-muted)">' + planHTML + '</ol>' +
+      '<p style="font-weight:700;margin:12px 0 6px">خطة العمل:</p><ol style="margin-right:18px;font-size:.9rem;color:var(--text-muted)">' + planStepsHTML + '</ol>' +
       '</div></div>' +
+      followHTML +
+      '<div class="grid-2">' + ideasCardHTML + planCardHTML + '</div>' +
+      notifyCardHTML +
       '<div class="card"><div class="card-header"><h3>📋 ملخص تنفيذي للمشرف</h3><small style="color:var(--text-muted)">' + esc(ai.generated_at || '') + '</small></div>' +
       '<p style="font-size:.94rem;line-height:1.9">' + esc(ai.supervisor_summary || '') + '</p></div>';
 
@@ -561,7 +812,12 @@
   /* ---------- لوحة الأدمن ---------- */
 
   async function loadAdminFlow() {
-    lastAdminData = await api.adminOverview();
+    var results = await Promise.all([
+      api.adminOverview(),
+      api.settings().catch(function () { return null; })
+    ]);
+    lastAdminData = results[0];
+    if (results[1]) lastSettings = results[1].settings || {};
     renderAdmin(lastAdminData);
   }
 
@@ -598,6 +854,17 @@
       '<div class="kpi-card"><div class="label">📋 المهام</div><div class="value">' + num(stats.total_tasks) + '</div><div class="sub">' + num(stats.completed_tasks) + ' منجزة</div></div>' +
       '<div class="kpi-card"><div class="label">🟢 حالة النظام</div><div class="value" style="font-size:1rem;padding-top:8px">' + esc(stats.system_status || 'نشط') + '</div><div class="sub">SQLite + Python Engine</div></div>' +
       '</div>';
+
+    var semSettings = lastSettings || {};
+    var semesterFormHTML =
+      '<div class="card" style="margin-bottom:18px"><div class="card-header"><h3>📅 تعريف الفصل الدراسي ومواعيد التسليم والمناقشة</h3></div>' +
+      '<form id="semesterSettingsForm"><div class="grid-4" style="margin-bottom:12px">' +
+      '<div class="form-group"><label>بداية الفصل</label><input type="date" name="semester_start" value="' + esc(semSettings.semester_start || '') + '"></div>' +
+      '<div class="form-group"><label>نهاية الفصل</label><input type="date" name="semester_end" value="' + esc(semSettings.semester_end || '') + '"></div>' +
+      '<div class="form-group"><label>موعد التسليم النهائي</label><input type="date" name="final_deadline" value="' + esc(semSettings.final_deadline || '') + '"></div>' +
+      '<div class="form-group"><label>موعد المناقشات</label><input type="date" name="discussion_date" value="' + esc(semSettings.discussion_date || '') + '"></div>' +
+      '</div><button type="submit" class="btn btn-primary btn-sm">💾 حفظ إعدادات الفصل</button></form>' +
+      '<p style="color:var(--text-muted);font-size:.84rem;margin-top:10px">تُستخدم هذه التواريخ افتراضياً عند إنشاء المشاريع بدون موعد محدد، ولحساب توزيع المهام على الأسابيع من الوكيل الذكي.</p></div>';
 
     var userFormHTML =
       '<div class="card"><div class="card-header"><h3>➕ إنشاء حساب جديد</h3></div>' +
@@ -680,13 +947,81 @@
       '<div class="table-wrap"><table><thead><tr><th>المشروع</th><th>الطالب</th><th>المشرف</th><th>الإنجاز</th><th>التسليم</th><th>الحالة</th></tr></thead><tbody>' + projectsRows + '</tbody></table></div>'
       : '<p style="color:var(--text-muted)">لا توجد مشاريع بعد. أنشئ أول مشروع من النموذج أعلاه.</p>';
 
-    sec.innerHTML = kpisHTML +
+    sec.innerHTML = kpisHTML + semesterFormHTML +
       '<div class="grid-2">' + userFormHTML + projectFormHTML + '</div>' +
       '<div class="grid-2">' + taskFormHTML + logsCardHTML + '</div>' +
       '<div class="card" style="margin-bottom:18px"><div class="card-header"><h3>👥 جميع المستخدمين</h3>' + badge(users.length + ' مستخدم', 'badge-info') + '</div>' + usersHTML + '</div>' +
       '<div class="card"><div class="card-header"><h3>📌 جميع المشاريع</h3>' + badge(projects.length + ' مشروع', 'badge-info') + '</div>' + projectsHTML + '</div>';
 
     if (window.GTCharts) window.GTCharts.animateBars(sec);
+  }
+
+  /* ---------- الإشعارات والمراسلات ---------- */
+
+  function updateNotifBadge(count) {
+    var b = $('notifBadge');
+    if (!b) return;
+    if (count > 0) {
+      b.textContent = count;
+      b.classList.remove('hidden');
+    } else {
+      b.textContent = '0';
+      b.classList.add('hidden');
+    }
+  }
+  async function refreshNotifBadge() {
+    if (!currentUser) return;
+    try {
+      var d = await api.notifications();
+      updateNotifBadge(d.unread_count);
+    } catch (err) { /* صامت عند التحديث الدوري */ }
+  }
+  function startNotifPolling() {
+    stopNotifPolling();
+    refreshNotifBadge();
+    notifTimer = setInterval(refreshNotifBadge, 30000);
+  }
+  function stopNotifPolling() {
+    if (notifTimer) { clearInterval(notifTimer); notifTimer = null; }
+  }
+  function notifTypeLabel(type) {
+    return {
+      task_submitted: '📋 إفادة تنفيذ',
+      task_approved: '✅ اعتماد تنفيذ',
+      task_rejected: '↩️ رفض تنفيذ',
+      task_replied: '💬 رد المشرف',
+      project_assigned: '📌 مشروع جديد',
+      ai_achievement: '📨 تقرير الوكيل الذكي'
+    }[type] || '🔔 إشعار';
+  }
+  async function loadNotificationsFlow() {
+    var data = await api.notifications();
+    updateNotifBadge(data.unread_count);
+    renderNotifications(data.notifications || []);
+  }
+  function renderNotifications(list) {
+    var sec = $('viewNotifications');
+    if (!list.length) {
+      sec.innerHTML = '<div class="card"><div class="card-header"><h3>🔔 الإشعارات والمراسلات</h3></div>' +
+        '<p style="color:var(--text-muted)">لا توجد إشعارات بعد. ستظهر هنا إفادات تنفيذ الطالب، وردود واعتمادات المشرف، وتقارير الوكيل الذكي بالإنجازات.</p></div>';
+      return;
+    }
+    var items = list.map(function (n) {
+      var cls = n.type === 'task_rejected' ? 'critical' : (n.type === 'task_approved' || n.type === 'ai_achievement') ? 'success' : '';
+      return '<div class="alert-item ' + cls + '"' + (n.is_read ? ' style="opacity:.72"' : '') + '>' +
+        '<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center">' +
+        '<strong>' + esc(n.title) + '</strong>' +
+        '<small style="color:var(--text-muted)">' + esc(fmtDate(n.created_at)) + '</small></div>' +
+        '<p style="font-size:.9rem;color:var(--text-muted);margin-top:4px">' + esc(n.body || '') + '</p>' +
+        '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">' +
+        badge(notifTypeLabel(n.type), n.type === 'task_rejected' ? 'badge-critical' : 'badge-info') +
+        (n.is_read ? '' : badge('جديد', 'badge-warning') + '<button type="button" class="btn btn-ghost btn-sm" data-notif-read="' + n.id + '">تحديد كمقروء</button>') +
+        '</div></div>';
+    }).join('');
+    sec.innerHTML = '<div class="card"><div class="card-header"><h3>🔔 الإشعارات والمراسلات</h3>' +
+      '<button type="button" class="btn btn-ghost btn-sm" id="notifReadAllBtn">تحديد الكل كمقروء</button></div>' +
+      '<p style="color:var(--text-muted);font-size:.88rem;margin-bottom:12px">تُرسل إشعارات تلقائياً عند إفادة الطالب بالتنفيذ، واعتماد/رفض المشرف، وربط المشاريع، وتقارير الوكيل الذكي.</p>' +
+      items + '</div>';
   }
 
   /* ---------- متصفح المشروع ---------- */
@@ -779,6 +1114,32 @@
     box.scrollTop = box.scrollHeight;
   }
 
+  async function handleReviewClick(btn) {
+    var taskId = parseInt(btn.getAttribute('data-task-id'), 10);
+    var action = btn.getAttribute('data-review-action');
+    var container = btn.closest('.view-section') || document;
+    var fbEl = container.querySelector('.review-feedback[data-task-id="' + taskId + '"]');
+    var feedback = fbEl ? fbEl.value.trim() : '';
+    if ((action === 'reject' || action === 'reply') && !feedback) {
+      showToast('اكتب ردك أو سبب الرفض في خانة الرد أولاً', true);
+      if (fbEl) fbEl.focus();
+      return;
+    }
+    if (action === 'approve' && !window.confirm('اعتماد تنفيذ هذه المهمة للطالب؟ سيتم احتسابها منجزة في تقدمه.')) return;
+    btn.disabled = true;
+    try {
+      await api.reviewTask(taskId, action, feedback);
+      showToast(action === 'approve' ? 'تم اعتماد التنفيذ وإشعار الطالب ✅' : action === 'reject' ? 'تم رفض الإفادة وإشعار الطالب ↩️' : 'تم إرسال ردك إلى الطالب 💬');
+      refreshNotifBadge();
+      if (currentView === 'supervisor') await loadSupervisorFlow();
+      else if (currentView === 'student') await loadStudentFlow();
+      else if (currentView === 'ai') await loadAIFlow();
+    } catch (err) {
+      btn.disabled = false;
+      if (!handleUnauthorized(err)) showToast((err && err.message) || 'تعذر تنفيذ المراجعة', true);
+    }
+  }
+
   /* ---------- التهيئة وربط الأحداث ---------- */
 
   function init() {
@@ -812,6 +1173,26 @@
     });
 
     $('refreshBtn').addEventListener('click', function () { switchView(currentView); });
+    $('notifBtn').addEventListener('click', function () { switchView('notifications'); });
+    $('viewNotifications').addEventListener('click', async function (e) {
+      var allBtn = e.target.closest('#notifReadAllBtn');
+      if (allBtn) {
+        try {
+          var rAll = await api.markAllNotificationsRead();
+          updateNotifBadge(rAll.unread_count);
+          await loadNotificationsFlow();
+        } catch (err) { if (!handleUnauthorized(err)) showToast((err && err.message) || 'تعذر تحديث الإشعارات', true); }
+        return;
+      }
+      var readBtn = e.target.closest('[data-notif-read]');
+      if (readBtn) {
+        try {
+          var rOne = await api.markNotificationRead(parseInt(readBtn.getAttribute('data-notif-read'), 10));
+          updateNotifBadge(rOne.unread_count);
+          await loadNotificationsFlow();
+        } catch (err) { if (!handleUnauthorized(err)) showToast((err && err.message) || 'تعذر تحديث الإشعار', true); }
+      }
+    });
     $('openChatTopBtn').addEventListener('click', openChat);
     $('chatFab').addEventListener('click', function () {
       var drawer = $('chatDrawer');
@@ -859,6 +1240,25 @@
       }
     });
     $('viewStudentDashboard').addEventListener('submit', async function (e) {
+      var execForm = e.target.closest('.task-execute-form');
+      if (execForm) {
+        e.preventDefault();
+        var execTaskId = parseInt(execForm.getAttribute('data-task-id'), 10);
+        try {
+          await api.executeTask(
+            execTaskId,
+            execForm.querySelector('.exec-response').value,
+            execForm.querySelector('.exec-note').value.trim(),
+            execForm.querySelector('.exec-link').value.trim()
+          );
+          showToast('تم إرسال إفادتك إلى المشرف بنجاح 📨 بانتظار اعتماده');
+          refreshNotifBadge();
+          await loadStudentFlow();
+        } catch (err) {
+          if (!handleUnauthorized(err)) showToast((err && err.message) || 'تعذر إرسال الإفادة', true);
+        }
+        return;
+      }
       var form = e.target.closest('.supervisor-note-form');
       if (!form) return;
       e.preventDefault();
@@ -874,13 +1274,126 @@
       }
     });
 
+    $('viewStudentDashboard').addEventListener('click', function (e) {
+      var reviewBtn = e.target.closest('[data-review-action]');
+      if (reviewBtn) handleReviewClick(reviewBtn);
+    });
+
     /* أحداث لوحة المشرف: عرض طالب محدد */
     $('viewSupervisorDashboard').addEventListener('click', function (e) {
+      var reviewBtn = e.target.closest('[data-review-action]');
+      if (reviewBtn) { handleReviewClick(reviewBtn); return; }
+      var openBtn = e.target.closest('[data-open-student]');
+      if (openBtn) {
+        selectedStudentId = parseInt(openBtn.getAttribute('data-open-student'), 10);
+        renderNav();
+        switchView('student');
+        return;
+      }
       var btn = e.target.closest('.view-student-btn');
       if (!btn) return;
       selectedStudentId = parseInt(btn.getAttribute('data-student-id'), 10);
       renderNav();
       switchView('student');
+    });
+    $('viewSupervisorDashboard').addEventListener('submit', async function (e) {
+      var form = e.target.closest('#supervisorProjectForm');
+      if (!form) return;
+      e.preventDefault();
+      var fd = new FormData(form);
+      var d = {};
+      fd.forEach(function (v, k) { d[k] = v; });
+      var prMap = { 'عالية': 'high', 'متوسطة': 'medium', 'منخفضة': 'low', 'high': 'high', 'medium': 'medium', 'low': 'low' };
+      var initTasks = [];
+      String(d.tasks_text || '').split('\n').forEach(function (line) {
+        var clean = line.trim();
+        if (!clean) return;
+        var parts = clean.split('|').map(function (x) { return x.trim(); });
+        initTasks.push({
+          title: parts[0],
+          stage: parts[1] || 'التنفيذ',
+          priority: prMap[parts[2]] || 'medium',
+          deliverable: parts[3] || ''
+        });
+      });
+      try {
+        var res = await api.createSupervisorProject({
+          title: d.title, description: d.description,
+          student_id: parseInt(d.student_id, 10),
+          supervisor_id: d.supervisor_id ? parseInt(d.supervisor_id, 10) : null,
+          deadline: d.deadline || '', section_number: d.section_number || '',
+          tasks: initTasks
+        });
+        showToast('تم إنشاء المشروع وربطه بالمتدرب بنجاح ✅');
+        refreshNotifBadge();
+        await loadSupervisorFlow();
+      } catch (err) {
+        if (!handleUnauthorized(err)) showToast((err && err.message) || 'تعذر إنشاء المشروع', true);
+      }
+    });
+
+    /* أحداث مركز الوكيل الذكي: أفكار + توزيع أسابيع + إرسال تقرير */
+    $('viewAIAgent').addEventListener('submit', async function (e) {
+      var ideasForm = e.target.closest('#aiIdeasForm');
+      if (ideasForm) {
+        e.preventDefault();
+        var fd1 = new FormData(ideasForm);
+        try {
+          var r1 = await api.aiIdeas(fd1.get('keywords'), fd1.get('department'), parseInt(fd1.get('count'), 10) || 5);
+          lastIdeas = r1.ideas || [];
+          var box1 = $('aiIdeasResults');
+          if (box1) box1.innerHTML = renderIdeasHTML(lastIdeas);
+          showToast('تم توليد ' + lastIdeas.length + ' أفكار مشاريع 💡');
+        } catch (err) { if (!handleUnauthorized(err)) showToast((err && err.message) || 'تعذر توليد الأفكار', true); }
+        return;
+      }
+      var planForm = e.target.closest('#aiPlanForm');
+      if (planForm) {
+        e.preventDefault();
+        var fd2 = new FormData(planForm);
+        var weeksRaw = fd2.get('weeks');
+        try {
+          var r2 = await api.aiPlanWeeks(parseInt(fd2.get('project_id'), 10), weeksRaw ? parseInt(weeksRaw, 10) : null, null);
+          lastPlan = r2.plan || null;
+          var box2 = $('aiPlanResults');
+          if (box2) box2.innerHTML = renderPlanHTML(lastPlan);
+          showToast('تم توزيع المهام على الأسابيع وحفظ مواعيد الاستحقاق 🗓️');
+        } catch (err) { if (!handleUnauthorized(err)) showToast((err && err.message) || 'تعذر إنشاء الخطة الأسبوعية', true); }
+      }
+    });
+    $('viewAIAgent').addEventListener('click', async function (e) {
+      var useBtn = e.target.closest('[data-use-idea]');
+      if (useBtn) {
+        var idea = lastIdeas[parseInt(useBtn.getAttribute('data-use-idea'), 10)];
+        if (!idea) return;
+        var targetView = (currentUser && currentUser.role === 'admin') ? 'admin' : 'supervisor';
+        await switchView(targetView);
+        setTimeout(function () {
+          var form = targetView === 'admin' ? document.querySelector('#adminProjectForm') : document.querySelector('#supervisorProjectForm');
+          if (!form) { showToast('افتح نموذج إنشاء المشروع من لوحتك لاستخدام الفكرة', true); return; }
+          var tEl = form.querySelector('[name="title"]'); if (tEl) tEl.value = idea.title;
+          var dEl = form.querySelector('[name="description"]'); if (dEl) dEl.value = idea.description;
+          var ttEl = form.querySelector('[name="tasks_text"]');
+          if (ttEl) {
+            ttEl.value = (idea.expected_tasks || []).map(function (t) {
+              return t.title + ' | ' + t.stage + ' | ' + (t.priority === 'high' ? 'عالية' : t.priority === 'low' ? 'منخفضة' : 'متوسطة');
+            }).join('\n');
+          }
+          form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          showToast('تم تعبئة نموذج المشروع بالفكرة المولدة 💡 أكمل اختيار الطالب ثم احفظ');
+        }, 350);
+        return;
+      }
+      var notifyBtn = e.target.closest('#aiNotifyBtn');
+      if (notifyBtn) {
+        try {
+          var planSel = document.querySelector('#aiPlanForm [name="project_id"]');
+          var notifyPid = (planSel && planSel.value) ? parseInt(planSel.value, 10) : (parseInt(notifyBtn.getAttribute('data-project-id'), 10) || null);
+          await api.aiNotifyAchievements(notifyPid);
+          showToast('أرسل الوكيل الذكي تقرير الإنجاز إلى الطالب والمشرف 📨');
+          refreshNotifBadge();
+        } catch (err) { if (!handleUnauthorized(err)) showToast((err && err.message) || 'تعذر إرسال التقرير', true); }
+      }
     });
 
     /* أحداث لوحة الأدمن: حذف مستخدم + نماذج الإنشاء (تفويض) */
@@ -924,6 +1437,12 @@
             stage: d.stage, priority: d.priority, deliverable: d.deliverable
           });
           showToast('تمت إضافة المهمة بنجاح ✅');
+        } else if (form.id === 'semesterSettingsForm') {
+          await api.saveSettings({
+            semester_start: d.semester_start || '', semester_end: d.semester_end || '',
+            final_deadline: d.final_deadline || '', discussion_date: d.discussion_date || ''
+          });
+          showToast('تم حفظ إعدادات الفصل ومواعيد التسليم والمناقشة بنجاح 📅');
         } else {
           return;
         }

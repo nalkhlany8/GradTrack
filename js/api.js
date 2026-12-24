@@ -94,6 +94,29 @@
       return request('POST', '/api/browser/create', { folder: folder, filename: filename, content: content });
     },
 
+    settings: function () { return request('GET', '/api/settings'); },
+    saveSettings: function (payload) { return request('POST', '/api/settings', payload); },
+    notifications: function () { return request('GET', '/api/notifications'); },
+    markNotificationRead: function (id) { return request('POST', '/api/notifications/read', { notification_id: id }); },
+    markAllNotificationsRead: function () { return request('POST', '/api/notifications/read', { all: true }); },
+    studentsList: function () { return request('GET', '/api/students'); },
+    createSupervisorProject: function (payload) { return request('POST', '/api/supervisor/projects', payload); },
+    executeTask: function (taskId, response, note, link) {
+      return request('POST', '/api/tasks/execute', { task_id: taskId, response: response, note: note, link: link || '' });
+    },
+    reviewTask: function (taskId, action, feedback) {
+      return request('POST', '/api/tasks/review', { task_id: taskId, action: action, feedback: feedback || '' });
+    },
+    aiIdeas: function (keywords, department, count) {
+      return request('POST', '/api/ai/project-ideas', { keywords: keywords || '', department: department || '', count: count || 5 });
+    },
+    aiPlanWeeks: function (projectId, weeks, startDate) {
+      return request('POST', '/api/ai/plan-weeks', { project_id: projectId || null, weeks: weeks || null, start_date: startDate || null });
+    },
+    aiNotifyAchievements: function (projectId) {
+      return request('POST', '/api/ai/notify-achievements', { project_id: projectId || null });
+    },
+
     createUser: function (payload) { return request('POST', '/api/admin/users', payload); },
     deleteUser: function (userId) { return request('POST', '/api/admin/users/delete', { user_id: userId }); },
     createProject: function (payload) { return request('POST', '/api/admin/projects', payload); },
